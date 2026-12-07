@@ -1,0 +1,37 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+
+# Environment & Secrets
+.env
+.env.local
+
+# Databases & Temporary Media
+*.db
+*.sqlite
+*.sqlite3
+backend/sentinelkid.db
+backend/tmp_clips/
+tmp_clips/
+
+# Node / Frontend
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# ML Model Caches
+ml/weights/
+*.pt
+*.pth
+*.onnx

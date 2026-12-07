@@ -1,0 +1,56 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --chart-1: #5BA4CF;
+  --chart-2: #F08A4B;
+  --chart-3: #8B7CF6;
+  --chart-4: #3DDC97;
+  --chart-5: #E5566D;
+  --chart-grid: #232B42;
+  --chart-axis: #A3AAC2;
+  --chart-tooltip-bg: #101524;
+  --chart-tooltip-border: #232B42;
+}
+
+body {
+  font-family: 'DM Sans', system-ui, sans-serif;
+  background-color: #0A0D16;
+  color: #ECEEF5;
+}
+
+/* Subtle tactile grain overlay */
+.grain-surface {
+  background-image: radial-gradient(rgba(236, 238, 245, 0.03) 1px, transparent 0);
+  background-size: 24px 24px;
+}
+
+/* Single hero wash: soft maroon-to-navy */
+.hero-wash {
+  background: radial-gradient(ellipse 70% 55% at 72% 24%, rgba(74, 22, 38, 0.45), rgba(10, 13, 22, 0) 70%);
+}
+
+/* Glassmorphism strictly reserved for 2-3 hero-level surfaces */
+.glass-surface {
+  background: rgba(21, 27, 46, 0.72);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(236, 238, 245, 0.08);
+}
+
+/* Custom thin scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: #0A0D16;
+}
+::-webkit-scrollbar-thumb {
+  background: #232B42;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #4A1626;
+}

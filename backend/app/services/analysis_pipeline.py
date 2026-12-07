@@ -1,0 +1,218 @@
+"""End-to-end AI analysis orchestrator connecting video_processor, visual_detector, audio_detector, risk_engine, and notifications."""
+from datetime import date
+import logging
+from typing import Optional
+
+from app.core.config import settings
+from app.core.constants import FRIENDLY_BLOCK_MESSAGE
+from app.core.database import SessionLocal
+from app.models import Child, Detection, ParentalSettings, SafetyAlert, ScreenTime, VideoActivity
+from app.services.audio_detector import audio_detector
+from app.services.notification_service import dispatch_alert_notification
+from app.services.risk_engine import RiskAssessment, evaluate_risk
+from app.services.video_processor import (
+    cleanup_clip_artifacts,
+    download_temporary_clip,
+    extract_audio_ffmpeg,
+    sample_frames_opencv,
+)
+from app.services.visual_detector import visual_detector
+from app.websocket.manager import manager
+
+logger = logging.getLogger("sentinelkid.pipeline")
+
+
+async def run_video_analysis_for_activity(video_activity_id: str, db_session_factory=SessionLocal) -> Optional[RiskAssessment]:
+    """Download temporary clip, run visual + audio AI, score risk, store results, notify parent, and trigger block."""
+    if not settings.AI_ENGINE_ENABLED:
+        logger.info("AI engine disabled; skipping analysis for video_activity_id=%s", video_activity_id)
+        return None
+
+    db = db_session_factory()
+    artifacts = None
+    try:
+        activity = db.query(VideoActivity).filter(VideoActivity.id == video_activity_id).first()
+        if not activity:
+            return None
+
+        child = db.query(Child).filter(Child.id == activity.child_id).first()
+        if not child:
+            return None
+
+        settings_row = db.query(ParentalSettings).filter(ParentalSettings.child_id == child.id).first()
+        sample_interval = settings_row.frame_sample_interval_seconds if settings_row else settings.DEFAULT_FRAME_SAMPLE_INTERVAL
+
+        activity.analysis_status = "analyzing"
+        db.commit()
+
+        logger.info(
+            "Starting AI analysis | activity_id=%s child=%s age=%s url=%s",
+            activity.id,
+            child.name,
+            child.age_group,
+            activity.video_url,
+        )
+
+        # 1. Download short low-res temporary clip (never classify by title/URL alone)
+        artifacts = download_temporary_clip(activity.video_url)
+        if artifacts.download_error or not artifacts.video_path:
+            activity.analysis_status = "unavailable"
+            db.commit()
+            logger.warning(
+                "AI analysis unavailable (clip could not be fetched): activity_id=%s reason=%s",
+                activity.id,
+                artifacts.download_error,
+            )
+            return None
+
+        # 2. Sample frames with OpenCV & run visual screening (CLIP + NSFW + secondary verification)
+        frames = sample_frames_opencv(artifacts.video_path, interval_seconds=sample_interval)
+        visual_signals, visual_meta = visual_detector.analyze_frames(frames, video_path=artifacts.video_path)
+
+        # 3. Extract WAV audio with FFmpeg & run Whisper + NLP speech analysis
+        audio_path = extract_audio_ffmpeg(artifacts.video_path, artifacts.work_dir)
+        audio_signals, audio_meta = audio_detector.analyze_audio_file(audio_path)
+
+        # 4. Smart risk scoring + age-based filtering
+        assessment = evaluate_risk(
+            visual_signals=visual_signals,
+            audio_signals=audio_signals,
+            age_group=settings_row.age_group if settings_row else child.age_group,
+            sensitivity=settings_row.sensitivity if settings_row else "high",
+            restricted_categories=settings_row.restricted_categories if settings_row else [],
+            allowed_categories=settings_row.allowed_categories if settings_row else [],
+            auto_block_high=settings_row.auto_block_high if settings_row else True,
+            auto_block_low=settings_row.auto_block_low if settings_row else False,
+            notify_on_low=settings_row.notify_on_low if settings_row else False,
+            notify_on_high=settings_row.notify_on_high if settings_row else True,
+            notify_on_critical=settings_row.notify_on_critical if settings_row else True,
+            notify_on_extreme=settings_row.notify_on_extreme if settings_row else True,
+        )
+
+        # 5. Persist results (no raw video/audio saved)
+        activity.risk_level = assessment.severity
+        activity.analysis_status = "completed"
+        if assessment.should_block:
+            activity.action_taken = "blocked"
+        elif assessment.should_pause:
+            activity.action_taken = "paused"
+        else:
+            activity.action_taken = "monitored"
+
+        logger.info(
+            "AI analysis completed | video=%s severity=%s category=%s score=%.1f conf=%.2f block=%s",
+            activity.video_id,
+            assessment.severity,
+            assessment.category,
+            assessment.risk_score,
+            assessment.confidence,
+            assessment.should_block,
+        )
+
+        if assessment.severity != "NONE":
+            detection = Detection(
+                video_activity_id=activity.id,
+                child_id=child.id,
+                category=assessment.category,
+                severity=assessment.severity,
+                confidence=assessment.confidence,
+                risk_score=assessment.risk_score,
+                visual_score=assessment.visual_score,
+                audio_score=assessment.audio_score,
+                explanation=assessment.explanation,
+                recommended_action=assessment.recommended_action,
+                model_details={
+                    "visual": visual_meta,
+                    "audio": audio_meta,
+                    "risk": assessment.model_details,
+                },
+                is_simulated=False,
+            )
+            db.add(detection)
+            db.flush()
+
+            if assessment.should_notify or assessment.should_block:
+                action_text = (
+                    "Video paused & blocked automatically"
+                    if assessment.should_block
+                    else "Flagged for parent review"
+                )
+                alert = SafetyAlert(
+                    parent_id=child.parent_id,
+                    child_id=child.id,
+                    video_activity_id=activity.id,
+                    detection_id=detection.id,
+                    title=f"{assessment.severity} {assessment.category.replace('_', ' ').title()}",
+                    video_title=activity.video_title,
+                    video_url=activity.video_url,
+                    category=assessment.category,
+                    severity=assessment.severity,
+                    confidence=assessment.confidence,
+                    explanation=assessment.explanation,
+                    action_taken=action_text,
+                    priority=assessment.priority,
+                    status="unread",
+                    is_blocked=assessment.should_block,
+                    is_simulated=False,
+                )
+                db.add(alert)
+
+                today = date.today()
+                st = (
+                    db.query(ScreenTime)
+                    .filter(
+                        ScreenTime.child_id == child.id,
+                        ScreenTime.date == today,
+                        ScreenTime.platform == activity.platform,
+                    )
+                    .first()
+                )
+                if st:
+                    st.alerts_count += 1
+
+                db.commit()
+                db.refresh(alert)
+
+                await dispatch_alert_notification(db, alert, child.name)
+
+                if assessment.should_block:
+                    await manager.send_to_child(
+                        child.id,
+                        {
+                            "type": "apply_decision",
+                            "decision": {
+                                "video_activity_id": activity.id,
+                                "video_id": activity.video_id,
+                                "risk_level": assessment.severity,
+                                "action": "block",
+                                "should_block": True,
+                                "should_pause": True,
+                                "category": assessment.category,
+                                "confidence": assessment.confidence,
+                                "explanation": assessment.explanation,
+                                "block_message": FRIENDLY_BLOCK_MESSAGE,
+                                "is_released": False,
+                                "is_simulated": False,
+                            },
+                        },
+                    )
+            else:
+                db.commit()
+        else:
+            db.commit()
+
+        return assessment
+    except Exception as exc:
+        logger.exception("AI pipeline error for video_activity_id=%s: %s", video_activity_id, exc)
+        try:
+            act = db.query(VideoActivity).filter(VideoActivity.id == video_activity_id).first()
+            if act:
+                act.analysis_status = "error"
+                db.commit()
+        except Exception:
+            pass
+        return None
+    finally:
+        if artifacts:
+            cleanup_clip_artifacts(artifacts.work_dir)
+        db.close()

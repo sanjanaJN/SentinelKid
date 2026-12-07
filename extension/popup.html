@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>SentinelKid Status</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body class="sk-ext-page">
+    <div class="sk-popup">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;">
+        <strong style="font-size:16px;">Sentinel<span style="color:var(--sk-accent);">Kid</span></strong>
+        <span id="status-pill" class="sk-status-pill sk-status-offline">Checking...</span>
+      </div>
+
+      <div class="sk-card">
+        <span class="sk-label">Child Profile</span>
+        <div id="child-name" style="font-size:14px;font-weight:600;">Not paired</div>
+      </div>
+
+      <div class="sk-card">
+        <span class="sk-label">Last Heartbeat</span>
+        <div id="last-heartbeat" style="font-size:12px;color:var(--sk-ink-secondary);">Never</div>
+      </div>
+
+      <div class="sk-card">
+        <span class="sk-label">Current Video Decision</span>
+        <div id="last-decision" style="font-size:12px;color:var(--sk-ink-secondary);">No video reported yet</div>
+      </div>
+
+      <div id="error-box" class="sk-card" style="display:none;border-color:var(--sk-status-offline);color:var(--sk-status-offline);font-size:12px;"></div>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;">
+        <button id="btn-sync" class="sk-btn sk-btn-secondary" type="button">Sync now</button>
+        <button id="btn-options" class="sk-btn" type="button">Pairing &amp; Setup</button>
+      </div>
+    </div>
+    <script src="popup.js"></script>
+  </body>
+</html>

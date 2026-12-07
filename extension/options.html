@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>SentinelKid Extension Setup</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body class="sk-ext-page">
+    <main class="sk-options">
+      <h1 style="margin:0 0 6px;font-size:22px;">SentinelKid Extension Setup</h1>
+      <p style="margin:0 0 20px;font-size:13px;color:var(--sk-ink-secondary);">
+        Connect this browser to a child profile using a one-time pairing code from the Parent Dashboard.
+        Only YouTube playback is monitored in this version.
+      </p>
+
+      <div class="sk-card">
+        <label class="sk-label" for="backend-url">Backend API URL</label>
+        <input id="backend-url" class="sk-input" type="url" value="http://127.0.0.1:8000" />
+      </div>
+
+      <div class="sk-card">
+        <label class="sk-label" for="pairing-code">One-Time Pairing Code</label>
+        <input
+          id="pairing-code"
+          class="sk-input"
+          type="text"
+          maxlength="12"
+          placeholder="e.g. A7K9P2"
+          style="text-transform:uppercase;letter-spacing:0.15em;font-weight:600;"
+        />
+      </div>
+
+      <button id="btn-pair" class="sk-btn" type="button" style="margin-bottom:10px;">
+        Pair This Browser
+      </button>
+
+      <button id="btn-unpair" class="sk-btn sk-btn-secondary" type="button">
+        Disconnect / Unpair
+      </button>
+
+      <div id="msg-box" style="margin-top:14px;font-size:13px;"></div>
+    </main>
+    <script src="options.js"></script>
+  </body>
+</html>
