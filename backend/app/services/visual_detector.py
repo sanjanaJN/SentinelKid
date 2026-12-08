@@ -205,8 +205,7 @@ class VisualDetector:
                     # Gate CLIP adult_nsfw unless NSFW classifier agrees or CLIP confidence is strongly suggestive
                     if cat == "adult_nsfw" and max_nsfw < 0.25 and prob < 0.58:
                         continue
-                    min_prob = 0.48 if cat == "disturbing_visuals" else 0.42
-                    if prob >= min_prob and prob > (row["safe_prob"] * 1.25):
+                    if prob >= 0.42 and prob > (row["safe_prob"] * 1.25):
                         clip_hits[cat].append({"timestamp_sec": row["timestamp_sec"], "prob": prob})
                         suspicious_timestamps.append(row["timestamp_sec"])
 
