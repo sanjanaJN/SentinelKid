@@ -168,7 +168,7 @@
         }
       }
     );
-  }, 5000);
+  }, 1500);
 
   chrome.runtime.onMessage.addListener((message) => {
     const adapter = window.SentinelKidAdapters?.resolve(window.location.href);

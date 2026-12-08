@@ -193,7 +193,7 @@ def test_phase8_pipeline_auto_block_and_alert_creation(monkeypatch):
     monkeypatch.setattr(
         analysis_pipeline,
         "download_temporary_clip",
-        lambda url: ClipArtifacts(work_dir=tmp_dir, video_path=fake_mp4, audio_path=None, duration_sec=2.0),
+        lambda url, include_audio=True: ClipArtifacts(work_dir=tmp_dir, video_path=fake_mp4, audio_path=None, duration_sec=2.0),
     )
     monkeypatch.setattr(
         analysis_pipeline,

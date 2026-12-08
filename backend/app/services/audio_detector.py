@@ -37,7 +37,10 @@ class AudioDetector:
     def _load_whisper(self) -> WhisperModel:
         if self._whisper is None:
             logger.info("Loading faster-whisper model '%s' (CPU int8)...", settings.WHISPER_MODEL_SIZE)
-            self._whisper = WhisperModel(settings.WHISPER_MODEL_SIZE, device="cpu", compute_type="int8")
+            try:
+                self._whisper = WhisperModel(settings.WHISPER_MODEL_SIZE, device="cpu", compute_type="int8", local_files_only=True)
+            except Exception:
+                self._whisper = WhisperModel(settings.WHISPER_MODEL_SIZE, device="cpu", compute_type="int8")
         return self._whisper
 
     def _unload_whisper(self) -> None:
@@ -49,8 +52,12 @@ class AudioDetector:
     def _load_nlp(self):
         if self._nlp_model is None:
             logger.info("Loading compact NLI speech classifier %s...", settings.TOXIC_TEXT_MODEL_ID)
-            self._nlp_tokenizer = AutoTokenizer.from_pretrained(settings.TOXIC_TEXT_MODEL_ID)
-            self._nlp_model = AutoModelForSequenceClassification.from_pretrained(settings.TOXIC_TEXT_MODEL_ID)
+            try:
+                self._nlp_tokenizer = AutoTokenizer.from_pretrained(settings.TOXIC_TEXT_MODEL_ID, local_files_only=True)
+                self._nlp_model = AutoModelForSequenceClassification.from_pretrained(settings.TOXIC_TEXT_MODEL_ID, local_files_only=True)
+            except Exception:
+                self._nlp_tokenizer = AutoTokenizer.from_pretrained(settings.TOXIC_TEXT_MODEL_ID)
+                self._nlp_model = AutoModelForSequenceClassification.from_pretrained(settings.TOXIC_TEXT_MODEL_ID)
             self._nlp_model.eval()
         return self._nlp_model, self._nlp_tokenizer
 
@@ -84,8 +91,9 @@ class AudioDetector:
 
     def analyze_transcript(self, segments: List[Dict]) -> Tuple[List[SignalEvidence], Dict]:
         """Classify spoken segments via compact NLI entailment across abusive, threatening, and adult speech."""
-        if not segments:
-            return [], {"segments_count": 0, "transcript_chars": 0}
+        total_chars = sum(len(s.get("text", "")) for s in segments) if segments else 0
+        if not segments or total_chars < 10:
+            return [], {"segments_count": len(segments or []), "transcript_chars": total_chars, "skipped": "insufficient_speech"}
 
         chunks: List[str] = []
         for i in range(0, len(segments), 2):
