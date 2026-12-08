@@ -69,8 +69,8 @@ async def run_video_analysis_for_activity(video_activity_id: str, db_session_fac
         frames = sample_frames_opencv(artifacts.video_path, interval_seconds=sample_interval)
         visual_signals, visual_meta = visual_detector.analyze_frames(frames, video_path=artifacts.video_path)
 
-        # 3. Extract WAV audio with FFmpeg & run Whisper + NLP speech analysis
-        audio_path = extract_audio_ffmpeg(artifacts.video_path, artifacts.work_dir)
+        # 3. Use extracted 16kHz WAV audio from artifacts (or extract from video if needed) & run Whisper + NLP
+        audio_path = artifacts.audio_path or extract_audio_ffmpeg(artifacts.video_path, artifacts.work_dir)
         audio_signals, audio_meta = audio_detector.analyze_audio_file(audio_path)
 
         # 4. Smart risk scoring + age-based filtering

@@ -1,6 +1,7 @@
 """Temporary video clip downloader, OpenCV adaptive frame sampler, and FFmpeg audio extractor."""
 from dataclasses import dataclass
 import logging
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -32,44 +33,87 @@ class ClipArtifacts:
     download_error: Optional[str] = None
 
 
+def _get_ffmpeg_exe() -> str:
+    """Return a path to an executable literally named ffmpeg.exe (yt-dlp requires that exact filename)."""
+    system_ffmpeg = shutil.which("ffmpeg")
+    if system_ffmpeg:
+        return system_ffmpeg
+
+    src_exe = Path(imageio_ffmpeg.get_ffmpeg_exe())
+    bin_dir = settings.resolved_temp_clip_dir / "_bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    target_name = "ffmpeg.exe" if src_exe.suffix.lower() == ".exe" else "ffmpeg"
+    target_exe = bin_dir / target_name
+    if not target_exe.exists() or target_exe.stat().st_size != src_exe.stat().st_size:
+        shutil.copy2(src_exe, target_exe)
+    bin_str = str(bin_dir)
+    if bin_str not in os.environ.get("PATH", ""):
+        os.environ["PATH"] = bin_str + os.pathsep + os.environ.get("PATH", "")
+    return str(target_exe)
+
+
 def _ensure_work_dir() -> Path:
-    base = Path(settings.TEMP_CLIP_DIR).resolve()
+    base = settings.resolved_temp_clip_dir
     work_dir = base / str(uuid.uuid4())
     work_dir.mkdir(parents=True, exist_ok=True)
     return work_dir
 
 
+def _trim_clip_ffmpeg(ffmpeg_exe: str, src_path: Path, dst_path: Path, max_sec: int) -> Path:
+    cmd = [
+        ffmpeg_exe,
+        "-y",
+        "-i",
+        str(src_path),
+        "-t",
+        str(max_sec),
+        "-c",
+        "copy",
+        str(dst_path),
+    ]
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=45, check=False)
+    if proc.returncode == 0 and dst_path.exists() and dst_path.stat().st_size > 1000:
+        return dst_path
+    return src_path
+
+
 def download_temporary_clip(video_url: str, max_duration_sec: Optional[int] = None) -> ClipArtifacts:
-    """Download first N seconds at <=360p via yt-dlp into an isolated temporary folder."""
+    """Download first N seconds at <=360p video + audio via yt-dlp into an isolated temporary folder."""
     work_dir = _ensure_work_dir()
     clip_seconds = max_duration_sec or settings.CLIP_MAX_DURATION_SECONDS
-    out_template = str(work_dir / "clip.%(ext)s")
+    ffmpeg_exe = _get_ffmpeg_exe()
 
-    def _range_func(info_dict, ydl):
-        return [{"start_time": 0, "end_time": clip_seconds}]
-
-    ydl_opts = {
-        "format": "bestvideo[height<=360][ext=mp4]+bestaudio[ext=m4a]/best[height<=360][ext=mp4]/best[height<=360]/best",
-        "outtmpl": out_template,
-        "merge_output_format": "mp4",
-        "download_ranges": _range_func,
-        "force_keyframes_at_cuts": False,
+    video_opts = {
+        "format": "bestvideo[height<=360][ext=mp4]/bestvideo[height<=360]/best[height<=360][ext=mp4]/best[height<=360]/worst",
+        "outtmpl": str(work_dir / "raw_video.%(ext)s"),
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
-        "socket_timeout": 20,
-        "ffmpeg_location": imageio_ffmpeg.get_ffmpeg_exe(),
+        "socket_timeout": 25,
+        "ffmpeg_location": ffmpeg_exe,
+        "js_runtimes": {"node": {}},
+    }
+    audio_opts = {
+        "format": "bestaudio[ext=m4a]/bestaudio/best[height<=360]",
+        "outtmpl": str(work_dir / "raw_audio.%(ext)s"),
+        "quiet": True,
+        "no_warnings": True,
+        "noplaylist": True,
+        "socket_timeout": 25,
+        "ffmpeg_location": ffmpeg_exe,
+        "js_runtimes": {"node": {}},
     }
 
     try:
         logger.info("Downloading temporary <=360p clip (max %ds) for %s", clip_seconds, video_url)
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        duration = 0.0
+        with yt_dlp.YoutubeDL(video_opts) as ydl:
             info = ydl.extract_info(video_url, download=True)
             duration = float(info.get("duration") or 0.0) if info else 0.0
 
-        candidates = list(work_dir.glob("clip.*"))
-        video_path = next((p for p in candidates if p.suffix.lower() in {".mp4", ".webm", ".mkv"}), None)
-        if not video_path or not video_path.exists():
+        v_candidates = list(work_dir.glob("raw_video.*"))
+        raw_video = next((p for p in v_candidates if p.suffix.lower() in {".mp4", ".webm", ".mkv"}), None)
+        if not raw_video or not raw_video.exists():
             return ClipArtifacts(
                 work_dir=work_dir,
                 video_path=None,
@@ -78,8 +122,32 @@ def download_temporary_clip(video_url: str, max_duration_sec: Optional[int] = No
                 download_error="yt-dlp did not produce a playable temporary video file.",
             )
 
-        logger.info("Temporary clip ready: %s (%.1f KB)", video_path.name, video_path.stat().st_size / 1024)
-        return ClipArtifacts(work_dir=work_dir, video_path=video_path, audio_path=None, duration_sec=duration)
+        trimmed_path = work_dir / f"clip{raw_video.suffix}"
+        video_path = _trim_clip_ffmpeg(ffmpeg_exe, raw_video, trimmed_path, clip_seconds)
+        if video_path == trimmed_path and raw_video.exists():
+            raw_video.unlink(missing_ok=True)
+
+        # Fetch audio separately (YouTube often serves DASH audio-only separately from video-only)
+        audio_path = None
+        try:
+            with yt_dlp.YoutubeDL(audio_opts) as ydl_a:
+                ydl_a.extract_info(video_url, download=True)
+            a_candidates = list(work_dir.glob("raw_audio.*"))
+            raw_audio = next((p for p in a_candidates if p.exists() and p.stat().st_size > 500), None)
+            if raw_audio:
+                audio_path = extract_audio_ffmpeg(raw_audio, work_dir, max_sec=clip_seconds)
+                raw_audio.unlink(missing_ok=True)
+        except Exception as audio_exc:
+            logger.info("Separate audio fetch skipped (%s); trying video file track", audio_exc)
+            audio_path = extract_audio_ffmpeg(video_path, work_dir, max_sec=clip_seconds)
+
+        logger.info(
+            "Temporary clip ready: video=%s (%.1f KB) audio=%s",
+            video_path.name,
+            video_path.stat().st_size / 1024,
+            audio_path.name if audio_path else "none",
+        )
+        return ClipArtifacts(work_dir=work_dir, video_path=video_path, audio_path=audio_path, duration_sec=duration)
     except Exception as exc:
         logger.warning("Temporary clip download failed for %s: %s", video_url, exc)
         return ClipArtifacts(
@@ -131,15 +199,19 @@ def sample_frames_opencv(
     return frames
 
 
-def extract_audio_ffmpeg(video_path: Path, work_dir: Path) -> Optional[Path]:
+def extract_audio_ffmpeg(video_path: Path, work_dir: Path, max_sec: Optional[int] = None) -> Optional[Path]:
     """Extract 16kHz mono WAV audio using FFmpeg bundled via imageio-ffmpeg."""
-    ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+    ffmpeg_exe = _get_ffmpeg_exe()
     audio_path = work_dir / "audio_16k.wav"
     cmd = [
         ffmpeg_exe,
         "-y",
         "-i",
         str(video_path),
+    ]
+    if max_sec:
+        cmd.extend(["-t", str(max_sec)])
+    cmd.extend([
         "-vn",
         "-acodec",
         "pcm_s16le",
@@ -148,7 +220,7 @@ def extract_audio_ffmpeg(video_path: Path, work_dir: Path) -> Optional[Path]:
         "-ac",
         "1",
         str(audio_path),
-    ]
+    ])
     try:
         proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=45, check=False)
         if proc.returncode != 0 or not audio_path.exists() or audio_path.stat().st_size < 1000:

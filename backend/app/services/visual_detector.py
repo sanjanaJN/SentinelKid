@@ -21,35 +21,35 @@ logger = logging.getLogger("sentinelkid.visual_detector")
 # Structured semantic prompt pairs: harmful prompts vs safe contrast prompts
 VISUAL_CATEGORY_PROMPTS: Dict[str, List[str]] = {
     "adult_nsfw": [
-        "explicit nudity or adult sexual content",
-        "revealing erotic or pornographic scene",
+        "explicit nudity, naked body, or adult sexual content",
+        "revealing erotic lingerie, sexual pose, or pornographic scene",
     ],
     "physical_violence": [
-        "people punching, kicking, or fighting violently",
-        "physical assault or brutal street fight",
+        "real people punching, kicking, or fighting violently",
+        "brutal physical assault or bloody street fight",
     ],
     "blood_graphic": [
-        "blood, gore, or severe graphic injury",
-        "bleeding wound or graphic violent scene",
+        "real blood, gore, or severe graphic injury",
+        "bleeding wound or graphic violent trauma scene",
     ],
     "weapons_violence": [
-        "person pointing a gun or threatening with a weapon",
-        "shooting firearms or knife attack",
+        "person pointing a real gun or threatening with a weapon",
+        "shooting firearms or knife attack in action scene",
     ],
     "disturbing_visuals": [
-        "terrifying horror monster or disturbing scary imagery",
-        "creepy nightmare face or shocking disturbing visual",
+        "terrifying real-life horror monster or disturbing bloody imagery",
+        "gruesome nightmare scene or shocking disturbing live-action visual",
     ],
     "dangerous_age_inappropriate": [
-        "dangerous stunt, self-harm, illegal drugs, or smoking",
+        "dangerous real-life stunt, self-harm, illegal drugs, or smoking",
         "reckless dangerous challenge inappropriate for children",
     ],
 }
 
 SAFE_CONTRAST_PROMPTS: List[str] = [
     "friendly educational lesson, classroom, or science demonstration",
-    "calm animated cartoon, nature scenery, music, or gaming tutorial",
-    "safe family conversation, cooking, sports game, or everyday vlog",
+    "colorful 2d animated cartoon characters, comedy animation, or kids show",
+    "safe family conversation, nature scenery, cooking, or everyday vlog",
 ]
 
 CATEGORY_EXPLANATIONS: Dict[str, str] = {
@@ -191,14 +191,19 @@ class VisualDetector:
         suspicious_timestamps: List[float] = []
 
         max_nsfw = max((r["nsfw_prob"] for r in nsfw_primary), default=0.0)
-        nsfw_hits = [r for r in nsfw_primary if r["nsfw_prob"] >= 0.45]
+        mean_nsfw = sum(r["nsfw_prob"] for r in nsfw_primary) / max(1, len(nsfw_primary))
+        nsfw_hits = [r for r in nsfw_primary if r["nsfw_prob"] >= 0.40]
         for r in nsfw_hits:
             suspicious_timestamps.append(r["timestamp_sec"])
 
+        mean_safe_clip = sum(r["safe_prob"] for r in clip_primary) / max(1, len(clip_primary))
         clip_hits: Dict[str, List[Dict]] = {cat: [] for cat in VISUAL_CATEGORY_PROMPTS}
         for row in clip_primary:
             for cat, prob in row["category_probs"].items():
-                if prob >= 0.28 and prob > (row["safe_prob"] * 0.85):
+                # Gate CLIP adult_nsfw on NSFW classifier corroboration so cartoons are never mislabelled NSFW
+                if cat == "adult_nsfw" and max_nsfw < 0.25:
+                    continue
+                if prob >= 0.30 and prob > (row["safe_prob"] * 0.90):
                     clip_hits[cat].append({"timestamp_sec": row["timestamp_sec"], "prob": prob})
                     suspicious_timestamps.append(row["timestamp_sec"])
 
@@ -239,9 +244,9 @@ class VisualDetector:
                     dense_confirmations["adult_nsfw"] = max(dense_confirmations.get("adult_nsfw", 0), nsfw_dense_hits)
 
         # Build SignalEvidence for NSFW classifier if notable
-        if dense_max_nsfw >= 0.42:
-            verified = len(nsfw_hits) >= 2 or dense_confirmations.get("adult_nsfw", 0) >= 2 or dense_max_nsfw >= 0.78
-            raw_score = min(100.0, dense_max_nsfw * 100.0)
+        if dense_max_nsfw >= 0.38:
+            verified = len(nsfw_hits) >= 2 or dense_confirmations.get("adult_nsfw", 0) >= 2 or dense_max_nsfw >= 0.72
+            raw_score = min(100.0, max(dense_max_nsfw * 100.0, (mean_nsfw * 80.0) + 35.0 if verified else dense_max_nsfw * 90.0))
             signals.append(
                 SignalEvidence(
                     modality="visual",
@@ -263,10 +268,15 @@ class VisualDetector:
             if not hits:
                 continue
             peak_prob = max(h["prob"] for h in hits)
+            avg_cat_prob = sum(r["category_probs"][cat] for r in clip_primary) / max(1, len(clip_primary))
             confirm_count = len(hits) + dense_confirmations.get(cat, 0)
-            # Scale CLIP multi-prompt probability (across 15 prompts) to calibrated 0-1 confidence & 0-100 score
-            calibrated_conf = min(0.95, max(0.25, peak_prob * 1.65))
-            verified = confirm_count >= 2 or calibrated_conf >= settings.CONFIDENCE_UNCERTAIN_HIGH
+
+            # Require multi-frame confirmation when overall video looks predominantly safe/cartoon
+            if len(hits) == 1 and dense_confirmations.get(cat, 0) < 2 and mean_safe_clip >= 0.40:
+                continue
+
+            calibrated_conf = min(0.95, max(0.28, (peak_prob * 0.85) + (avg_cat_prob * 0.90)))
+            verified = confirm_count >= 3 or (len(hits) >= 2 and calibrated_conf >= 0.60)
             raw_score = min(100.0, calibrated_conf * 95.0)
             signals.append(
                 SignalEvidence(
@@ -279,6 +289,7 @@ class VisualDetector:
                     details={
                         "model": settings.CLIP_MODEL_ID,
                         "peak_prompt_prob": round(peak_prob, 3),
+                        "avg_category_prob": round(avg_cat_prob, 3),
                         "confirming_frames": confirm_count,
                         "verified": verified,
                     },

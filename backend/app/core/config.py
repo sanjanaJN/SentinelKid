@@ -59,6 +59,13 @@ class Settings(BaseSettings):
     )
 
     @property
+    def resolved_temp_clip_dir(self) -> Path:
+        p = Path(self.TEMP_CLIP_DIR)
+        if not p.is_absolute():
+            return (REPO_ROOT / p).resolve()
+        return p.resolve()
+
+    @property
     def resolved_database_url(self) -> str:
         url = self.DATABASE_URL
         if url.startswith("sqlite:///./"):
