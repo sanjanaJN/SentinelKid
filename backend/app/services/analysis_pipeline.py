@@ -41,7 +41,9 @@ async def run_video_analysis_for_activity(video_activity_id: str, db_session_fac
             return None
 
         settings_row = db.query(ParentalSettings).filter(ParentalSettings.child_id == child.id).first()
-        sample_interval = settings_row.frame_sample_interval_seconds if settings_row else settings.DEFAULT_FRAME_SAMPLE_INTERVAL
+        raw_interval = settings_row.frame_sample_interval_seconds if settings_row else settings.DEFAULT_FRAME_SAMPLE_INTERVAL
+        max_interval_for_clip = max(1.5, (settings.CLIP_MAX_DURATION_SECONDS + 0.5) / max(1, settings.MAX_FRAMES_PER_VIDEO))
+        sample_interval = min(float(raw_interval), max_interval_for_clip)
 
         activity.analysis_status = "analyzing"
         db.commit()

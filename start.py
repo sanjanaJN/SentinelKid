@@ -32,10 +32,37 @@ def resolve_alembic() -> list[str]:
     return [resolve_python(), "-m", "alembic"]
 
 
+def _free_stale_port(port: int) -> None:
+    """Terminate stale Python/Node listeners already holding SentinelKid dev ports on Windows."""
+    if os.name != "nt":
+        return
+    try:
+        out = subprocess.check_output(["netstat", "-ano", "-p", "TCP"], text=True, stderr=subprocess.DEVNULL)
+        pids: set[int] = set()
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) >= 5 and parts[3] == "LISTENING" and parts[1].endswith(f":{port}"):
+                if parts[4].isdigit():
+                    pids.add(int(parts[4]))
+        for pid in pids:
+            if pid <= 4 or pid == os.getpid():
+                continue
+            tl = subprocess.check_output(["tasklist", "/FI", f"PID eq {pid}", "/NH"], text=True, stderr=subprocess.DEVNULL).lower()
+            if "python" in tl or "node" in tl:
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                print(f"[SentinelKid] Cleared stale process PID {pid} on port {port}.")
+    except Exception:
+        pass
+
+
 def main() -> None:
     py = resolve_python()
     alembic_cmd = resolve_alembic()
     npm = shutil.which("npm.cmd" if os.name == "nt" else "npm") or "npm"
+
+    _free_stale_port(8000)
+    for fe_port in (5173, 5174, 5175, 5176):
+        _free_stale_port(fe_port)
 
     print("[SentinelKid] Applying database migrations...")
     subprocess.run([*alembic_cmd, "upgrade", "head"], cwd=str(BACKEND_DIR), check=True)
