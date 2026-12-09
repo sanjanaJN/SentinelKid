@@ -1,4 +1,4 @@
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import logging
 from typing import List, Optional
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
@@ -119,6 +119,38 @@ def report_video_start(
 
     # Normal monitoring activity recording (AI analysis runs in background when enabled)
     will_analyze = bool(settings.AI_ENGINE_ENABLED and monitoring_enabled)
+
+    # Deduplicate rapid browser events (page load + video play + yt-navigate) for the same in-flight video
+    if will_analyze:
+        cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=60)
+        in_flight = (
+            db.query(VideoActivity)
+            .filter(
+                VideoActivity.child_id == child.id,
+                VideoActivity.video_id == payload.video_id,
+                VideoActivity.analysis_status == "analyzing",
+                VideoActivity.started_at >= cutoff,
+            )
+            .order_by(VideoActivity.started_at.desc())
+            .first()
+        )
+        if in_flight:
+            device.last_heartbeat = datetime.now(timezone.utc)
+            device.status = "online"
+            db.commit()
+            return VideoDecisionResponse(
+                video_activity_id=in_flight.id,
+                video_id=in_flight.video_id,
+                risk_level=in_flight.risk_level,
+                action="monitor",
+                should_block=False,
+                should_pause=False,
+                analysis_status="analyzing",
+                explanation="AI screening already in progress for this video.",
+                is_released=False,
+                is_simulated=False,
+            )
+
     analysis_status = "analyzing" if will_analyze else "disabled"
     explanation = (
         "Queued for visual (CLIP/NSFW) and spoken audio (Whisper/NLP) safety screening."
