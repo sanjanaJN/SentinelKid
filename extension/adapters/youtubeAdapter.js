@@ -12,7 +12,10 @@
     matchesUrl(url) {
       try {
         const parsed = new URL(url);
-        return parsed.hostname.includes('youtube.com') && parsed.pathname === '/watch' && parsed.searchParams.has('v');
+        if (!parsed.hostname.includes('youtube.com')) return false;
+        if (parsed.pathname === '/watch' && parsed.searchParams.has('v')) return true;
+        if (/^\/shorts\/[^/?#]+/.test(parsed.pathname)) return true;
+        return false;
       } catch {
         return false;
       }
@@ -21,12 +24,15 @@
     extractVideoMetadata() {
       try {
         const parsed = new URL(window.location.href);
-        const videoId = parsed.searchParams.get('v');
+        const shortsMatch = parsed.pathname.match(/^\/shorts\/([^/?#]+)/);
+        const videoId = parsed.searchParams.get('v') || (shortsMatch ? shortsMatch[1] : null);
         if (!videoId) return null;
 
         const titleEl =
           document.querySelector('h1.ytd-watch-metadata yt-formatted-string') ||
           document.querySelector('#title h1 yt-formatted-string') ||
+          document.querySelector('ytd-reel-video-renderer[is-active] h2 yt-formatted-string') ||
+          document.querySelector('yt-shorts-video-title-view-model h2') ||
           document.querySelector('meta[name="title"]');
 
         const rawTitle = titleEl

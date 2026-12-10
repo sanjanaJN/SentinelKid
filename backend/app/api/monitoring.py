@@ -59,6 +59,18 @@ def report_video_start(
         .first()
     )
 
+    # Check if a parent explicitly released this video so child can watch it without re-blocking
+    existing_release = (
+        db.query(VideoActivity)
+        .filter(
+            VideoActivity.child_id == child.id,
+            VideoActivity.video_id == payload.video_id,
+            VideoActivity.is_released.is_(True),
+        )
+        .order_by(VideoActivity.released_at.desc(), VideoActivity.started_at.desc())
+        .first()
+    )
+
     today = date.today()
     screen_time = (
         db.query(ScreenTime)
@@ -115,6 +127,43 @@ def report_video_start(
             block_message=FRIENDLY_BLOCK_MESSAGE,
             is_released=False,
             is_simulated=existing_block.is_simulated,
+        )
+
+    if existing_release:
+        activity = VideoActivity(
+            child_id=child.id,
+            device_id=device.id,
+            platform=payload.platform,
+            video_id=payload.video_id,
+            video_title=payload.video_title.strip(),
+            video_url=payload.video_url.strip(),
+            channel_name=payload.channel_name,
+            duration_seconds=payload.duration_seconds,
+            risk_level="NONE",
+            action_taken="released",
+            analysis_status="released",
+            is_released=True,
+            released_by_parent_id=existing_release.released_by_parent_id,
+            released_at=existing_release.released_at,
+            is_simulated=existing_release.is_simulated,
+        )
+        db.add(activity)
+        device.last_heartbeat = datetime.now(timezone.utc)
+        device.status = "online"
+        db.commit()
+        db.refresh(activity)
+
+        return VideoDecisionResponse(
+            video_activity_id=activity.id,
+            video_id=activity.video_id,
+            risk_level="NONE",
+            action="allow",
+            should_block=False,
+            should_pause=False,
+            analysis_status="released",
+            explanation="Allowed by parent release.",
+            is_released=True,
+            is_simulated=existing_release.is_simulated,
         )
 
     # Normal monitoring activity recording (AI analysis runs in background when enabled)
@@ -225,26 +274,42 @@ def get_video_decision(
         .order_by(SafetyAlert.created_at.desc())
         .first()
     )
-    is_blocked = bool(latest_alert and latest_alert.is_blocked and not activity.is_released)
-    is_paused = is_blocked or activity.action_taken == "paused"
+    if not latest_alert:
+        latest_alert = (
+            db.query(SafetyAlert)
+            .join(VideoActivity, SafetyAlert.video_activity_id == VideoActivity.id)
+            .filter(
+                SafetyAlert.child_id == device.child_id,
+                VideoActivity.video_id == video_id,
+            )
+            .order_by(SafetyAlert.created_at.desc())
+            .first()
+        )
+    is_released = bool(activity.is_released or (latest_alert and latest_alert.status == "released"))
+    is_blocked = bool(latest_alert and latest_alert.is_blocked and not is_released)
+    is_paused = is_blocked or (not is_released and activity.action_taken == "paused")
 
     return VideoDecisionResponse(
         video_activity_id=activity.id,
         video_id=activity.video_id,
         risk_level=activity.risk_level,
-        action="block" if is_blocked else ("pause" if is_paused else "monitor"),
+        action="allow" if is_released else ("block" if is_blocked else ("pause" if is_paused else "monitor")),
         should_block=is_blocked,
         should_pause=is_paused,
         analysis_status=activity.analysis_status,
         category=latest_alert.category if latest_alert else None,
         confidence=latest_alert.confidence if latest_alert else None,
         explanation=(
-            latest_alert.explanation
-            if latest_alert
-            else f"Analysis status: {activity.analysis_status}."
+            "Released by parent."
+            if is_released
+            else (
+                latest_alert.explanation
+                if latest_alert
+                else f"Analysis status: {activity.analysis_status}."
+            )
         ),
         block_message=FRIENDLY_BLOCK_MESSAGE if is_blocked else None,
-        is_released=activity.is_released,
+        is_released=is_released,
         is_simulated=activity.is_simulated,
     )
 

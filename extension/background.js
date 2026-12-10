@@ -8,7 +8,9 @@ let livePlayback = {
   is_playing: false,
   lastPingAt: 0,
 };
-let analyzingVideoId = null;
+const analyzingVideos = new Map();
+const lastDecisionPollAt = new Map();
+const RELEASE_POLL_INTERVAL_MS = 3000;
 
 async function getState() {
   return chrome.storage.local.get({
@@ -23,6 +25,9 @@ async function getState() {
     lastDecision: null,
     lastError: '',
     offlineQueue: [],
+    blockedVideos: {},
+    activeBlockVideoId: null,
+    activeBlockMessage: null,
   });
 }
 
@@ -110,19 +115,29 @@ async function sendHeartbeat() {
 
     const hb = await resp.json();
     const state = hb.protection_state || 'limited';
+    const current = await getState();
+    const blockedVideos = { ...(current.blockedVideos || {}) };
+    if (hb.active_block_video_id) {
+      blockedVideos[hb.active_block_video_id] = hb.active_block_message || null;
+    } else {
+      for (const key of Object.keys(blockedVideos)) {
+        delete blockedVideos[key];
+      }
+    }
     await chrome.storage.local.set({
       protectionState: state,
       childName: hb.child_name,
       lastHeartbeat: hb.server_time || new Date().toISOString(),
       lastError: '',
+      blockedVideos,
       activeBlockVideoId: hb.active_block_video_id || null,
       activeBlockMessage: hb.active_block_message || null,
     });
     updateIconBadge(state);
     broadcastToYouTubeTabs({ type: 'STATUS_UPDATE', protectionState: state });
 
-    if (!hb.active_block_video_id && livePlayback.current_video_id) {
-      broadcastToYouTubeTabs({ type: 'RELEASE_VIDEO', videoId: livePlayback.current_video_id });
+    if (!hb.active_block_video_id) {
+      broadcastToYouTubeTabs({ type: 'RELEASE_VIDEO', videoId: livePlayback.current_video_id || null });
     }
     return hb;
   } catch (err) {
@@ -168,13 +183,35 @@ async function handleVideoStart(payload) {
     });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const decision = await resp.json();
-    analyzingVideoId = decision.analysis_status === 'analyzing' ? decision.video_id : null;
+    const now = Date.now();
+    for (const [id, startedAt] of analyzingVideos.entries()) {
+      if (now - startedAt > 120000) analyzingVideos.delete(id);
+    }
+    if (decision.analysis_status === 'analyzing') {
+      analyzingVideos.set(decision.video_id, now);
+    } else {
+      analyzingVideos.delete(decision.video_id);
+    }
+
+    const blockedVideos = { ...(data.blockedVideos || {}) };
+    if (decision.should_block || decision.should_pause) {
+      blockedVideos[decision.video_id] = decision.block_message || null;
+    } else if (decision.is_released || decision.analysis_status === 'completed') {
+      delete blockedVideos[decision.video_id];
+    }
+
+    const firstBlockedId = Object.keys(blockedVideos)[0] || null;
     await chrome.storage.local.set({
       lastDecision: decision,
       lastHeartbeat: new Date().toISOString(),
       lastError: '',
-      activeBlockVideoId: decision.should_block ? decision.video_id : null,
-      activeBlockMessage: decision.block_message || null,
+      blockedVideos,
+      activeBlockVideoId: decision.should_block ? decision.video_id : firstBlockedId,
+      activeBlockMessage: decision.should_block
+        ? decision.block_message || null
+        : firstBlockedId
+          ? blockedVideos[firstBlockedId]
+          : null,
     });
     return { protectionState: data.protectionState || 'limited', decision };
   } catch (err) {
@@ -218,11 +255,20 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     };
     (async () => {
       const st = await getState();
-      let blockId = st.activeBlockVideoId || null;
-      let blockMsg = st.activeBlockMessage || null;
+      const blockedVideos = { ...(st.blockedVideos || {}) };
       const vid = message.payload?.current_video_id;
+      let releasedVideoId = null;
 
-      if (st.deviceToken && vid && analyzingVideoId === vid) {
+      const isAnalyzing = Boolean(vid && analyzingVideos.has(vid));
+      const isBlockedVid = Boolean(vid && Object.prototype.hasOwnProperty.call(blockedVideos, vid));
+      const now = Date.now();
+      const lastPoll = vid ? lastDecisionPollAt.get(vid) || 0 : 0;
+      const shouldPoll = Boolean(
+        st.deviceToken && vid && (isAnalyzing || (isBlockedVid && now - lastPoll >= RELEASE_POLL_INTERVAL_MS))
+      );
+
+      if (shouldPoll) {
+        lastDecisionPollAt.set(vid, now);
         try {
           const resp = await fetch(`${st.backendUrl}/api/monitoring/decision/${encodeURIComponent(vid)}`, {
             headers: { 'X-Device-Token': st.deviceToken },
@@ -230,28 +276,44 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           if (resp.ok) {
             const dec = await resp.json();
             if (dec.analysis_status !== 'analyzing') {
-              analyzingVideoId = null;
+              analyzingVideos.delete(vid);
             }
+
+            if (dec.should_block || dec.should_pause) {
+              blockedVideos[dec.video_id] = dec.block_message || null;
+              broadcastToYouTubeTabs({ type: 'APPLY_DECISION', decision: dec });
+            } else if (dec.is_released || (dec.analysis_status === 'completed' && !dec.should_block)) {
+              if (Object.prototype.hasOwnProperty.call(blockedVideos, dec.video_id)) {
+                delete blockedVideos[dec.video_id];
+                releasedVideoId = dec.video_id;
+              } else if (dec.is_released) {
+                releasedVideoId = dec.video_id;
+              }
+              if (releasedVideoId) {
+                broadcastToYouTubeTabs({ type: 'RELEASE_VIDEO', videoId: releasedVideoId });
+              }
+            }
+
+            const nextFirstBlocked = Object.keys(blockedVideos)[0] || null;
             await chrome.storage.local.set({
               lastDecision: dec,
-              activeBlockVideoId: dec.should_block ? dec.video_id : null,
-              activeBlockMessage: dec.block_message || null,
+              blockedVideos,
+              activeBlockVideoId: nextFirstBlocked,
+              activeBlockMessage: nextFirstBlocked ? blockedVideos[nextFirstBlocked] : null,
             });
-            if (dec.should_block || dec.should_pause) {
-              blockId = dec.video_id;
-              blockMsg = dec.block_message;
-              broadcastToYouTubeTabs({ type: 'APPLY_DECISION', decision: dec });
-            }
           }
         } catch {
           // Keep current state if polling fails temporarily
         }
       }
 
+      const isCurrentBlocked = Boolean(vid && Object.prototype.hasOwnProperty.call(blockedVideos, vid));
       sendResponse({
         protectionState: st.protectionState,
-        activeBlockVideoId: blockId,
-        activeBlockMessage: blockMsg,
+        blockedVideos,
+        releasedVideoId,
+        activeBlockVideoId: isCurrentBlocked ? vid : null,
+        activeBlockMessage: isCurrentBlocked ? blockedVideos[vid] : null,
       });
     })();
     return true;
@@ -305,6 +367,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
 
   if (message.type === 'UNPAIR') {
+    analyzingVideos.clear();
+    lastDecisionPollAt.clear();
     chrome.storage.local
       .set({
         deviceToken: '',
@@ -313,6 +377,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         childName: '',
         protectionState: 'offline',
         lastDecision: null,
+        blockedVideos: {},
+        activeBlockVideoId: null,
+        activeBlockMessage: null,
       })
       .then(() => {
         updateIconBadge('offline');

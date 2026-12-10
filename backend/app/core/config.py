@@ -36,11 +36,11 @@ class Settings(BaseSettings):
     WHISPER_MODEL_SIZE: str = "tiny"
     TOXIC_TEXT_MODEL_ID: str = "MoritzLaurer/xtremedistil-l6-h256-zeroshot-v1.1-all-33"
     TEMP_CLIP_DIR: str = str(BACKEND_DIR / "tmp_clips")
-    CLIP_MAX_DURATION_SECONDS: int = 10
+    CLIP_MAX_DURATION_SECONDS: int = 15
     CLIP_RETENTION_SECONDS: int = 0
     DEFAULT_FRAME_SAMPLE_INTERVAL: int = 4
     ADAPTIVE_SAMPLE_INTERVAL: int = 2
-    MAX_FRAMES_PER_VIDEO: int = 3
+    MAX_FRAMES_PER_VIDEO: int = 4
     CONFIDENCE_UNCERTAIN_LOW: float = 0.40
     CONFIDENCE_UNCERTAIN_HIGH: float = 0.72
     SIMULATION_MODE_ALLOWED: bool = True

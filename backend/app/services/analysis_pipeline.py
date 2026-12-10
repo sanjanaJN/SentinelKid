@@ -87,8 +87,14 @@ async def run_video_analysis_for_activity(video_activity_id: str, db_session_fac
             db.commit()
 
         # 2. Sample frames & run visual screening off the event loop (serialized to protect laptop RAM)
+        start_offset = 1.5 if (artifacts.duration_sec or 0.0) >= 12.0 else 0.0
         async with _AI_STAGE_LOCK:
-            frames = await asyncio.to_thread(sample_frames_opencv, artifacts.video_path, interval_seconds=sample_interval)
+            frames = await asyncio.to_thread(
+                sample_frames_opencv,
+                artifacts.video_path,
+                interval_seconds=sample_interval,
+                start_sec=start_offset,
+            )
             visual_signals, visual_meta = await asyncio.to_thread(
                 visual_detector.analyze_frames,
                 frames,

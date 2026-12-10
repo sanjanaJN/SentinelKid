@@ -14,17 +14,42 @@
       return null;
     }
 
+    getAllVideoElements() {
+      return Array.from(document.querySelectorAll('video'));
+    }
+
     getVideoElement() {
-      return document.querySelector('video');
+      const videos = this.getAllVideoElements();
+      return (
+        videos.find((v) => !v.paused && v.offsetWidth > 0 && v.offsetHeight > 0) ||
+        videos.find((v) => v.offsetWidth > 0 && v.offsetHeight > 0 && v.readyState > 0) ||
+        videos[0] ||
+        null
+      );
     }
 
     pauseAndMute() {
-      const video = this.getVideoElement();
-      if (video) {
-        if (!video.paused) {
-          video.pause();
+      const videos = this.getAllVideoElements();
+      for (const video of videos) {
+        try {
+          if (!video.paused) {
+            video.pause();
+          }
+          video.muted = true;
+        } catch {
+          // ignore transient media errors
         }
-        video.muted = true;
+      }
+    }
+
+    unmuteAll() {
+      const videos = this.getAllVideoElements();
+      for (const video of videos) {
+        try {
+          video.muted = false;
+        } catch {
+          // ignore
+        }
       }
     }
   }

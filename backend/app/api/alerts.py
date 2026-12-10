@@ -368,11 +368,45 @@ async def release_blocked_video(
     alert.action_taken = "Released by parent"
 
     activity = alert.video_activity
+    released_video_id = activity.video_id if activity else None
     if activity:
         activity.is_released = True
         activity.released_by_parent_id = parent.id
         activity.released_at = now
         activity.action_taken = "released"
+
+    # Also release any earlier duplicate blocked activities/alerts for the same (child_id, video_id)
+    if released_video_id:
+        matching_acts = (
+            db.query(VideoActivity)
+            .filter(
+                VideoActivity.child_id == alert.child_id,
+                VideoActivity.video_id == released_video_id,
+            )
+            .all()
+        )
+        matching_act_ids = [a.id for a in matching_acts]
+        for a in matching_acts:
+            a.is_released = True
+            a.released_by_parent_id = parent.id
+            a.released_at = now
+            if a.action_taken in {"blocked", "paused"}:
+                a.action_taken = "released"
+        if matching_act_ids:
+            other_alerts = (
+                db.query(SafetyAlert)
+                .filter(
+                    SafetyAlert.child_id == alert.child_id,
+                    SafetyAlert.video_activity_id.in_(matching_act_ids),
+                    SafetyAlert.is_blocked.is_(True),
+                )
+                .all()
+            )
+            for oa in other_alerts:
+                oa.is_blocked = False
+                oa.status = "released"
+                oa.reviewed_at = now
+                oa.action_taken = "Released by parent"
 
     db.commit()
 
