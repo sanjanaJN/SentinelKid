@@ -273,7 +273,13 @@ class VisualDetector:
             confirm_count = len(hits) + dense_confirmations.get(cat, 0)
 
             # Require multi-frame confirmation when overall video looks predominantly safe/casual
-            strong_dense_match = peak_prob >= 0.58 and dense_confirmations.get(cat, 0) >= 1
+            safe_majority_frames = sum(1 for r in clip_primary if r["safe_prob"] >= 0.42)
+            strong_dense_match = (
+                cat in {"adult_nsfw", "weapons_violence", "blood_graphic", "physical_violence", "disturbing_visuals"}
+                and peak_prob >= 0.58
+                and dense_confirmations.get(cat, 0) >= 1
+                and safe_majority_frames < 2
+            )
             if len(hits) == 1 and dense_confirmations.get(cat, 0) < 2 and mean_safe_clip >= 0.28 and not strong_dense_match:
                 continue
 

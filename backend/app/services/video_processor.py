@@ -32,6 +32,7 @@ class ClipArtifacts:
     duration_sec: float
     download_error: Optional[str] = None
     audio_stream_url: Optional[str] = None
+    video_title: Optional[str] = None
 
 
 def _get_ffmpeg_exe() -> str:
@@ -104,11 +105,13 @@ def download_temporary_clip(
         duration = 0.0
         video_path = None
         audio_stream_url = None
+        video_title = None
 
         # Single yt-dlp probe gets BOTH video and audio CDN URLs; FFmpeg pulls only first clip_seconds
         with yt_dlp.YoutubeDL({**video_opts, "skip_download": True}) as ydl:
             info = ydl.extract_info(video_url, download=False)
             duration = float(info.get("duration") or 0.0) if info else 0.0
+            video_title = (info.get("title") or "").strip() or None if info else None
             req_formats = info.get("requested_formats") or [] if info else []
             if req_formats:
                 stream_url = req_formats[0].get("url")
@@ -185,6 +188,7 @@ def download_temporary_clip(
             audio_path=audio_path,
             duration_sec=duration,
             audio_stream_url=audio_stream_url,
+            video_title=video_title,
         )
     except Exception as exc:
         logger.warning("Temporary clip download failed for %s: %s", video_url, exc)

@@ -107,7 +107,16 @@
           adapter.pauseAndMute();
           return;
         }
-        reportVideoStart(adapter);
+        const playMeta = adapter.extractVideoMetadata();
+        if (playMeta && !reportedVideoIds.has(playMeta.video_id)) {
+          setTimeout(() => {
+            const settled = adapter.extractVideoMetadata();
+            if (settled && !reportedVideoIds.has(settled.video_id)) {
+              reportedVideoIds.add(settled.video_id);
+              reportVideoStart(adapter);
+            }
+          }, 500);
+        }
       });
     }
 
@@ -185,7 +194,7 @@
 
   window.addEventListener('yt-navigate-finish', () => {
     reportedVideoIds.clear();
-    setTimeout(checkCurrentVideo, 600);
+    setTimeout(checkCurrentVideo, 900);
   });
   window.addEventListener('popstate', () => setTimeout(checkCurrentVideo, 500));
 

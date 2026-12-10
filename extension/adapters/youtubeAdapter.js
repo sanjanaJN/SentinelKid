@@ -5,6 +5,8 @@
   class YouTubeAdapter extends PlatformAdapter {
     constructor() {
       super('youtube');
+      this._lastVideoId = null;
+      this._lastTitle = null;
     }
 
     matchesUrl(url) {
@@ -31,6 +33,16 @@
           ? titleEl.textContent || titleEl.getAttribute('content') || ''
           : document.title.replace(/\s*-\s*YouTube$/, '');
 
+        let cleanedTitle = (rawTitle || '').trim();
+        // Avoid attaching the previous video's lagged SPA DOM title to a newly navigated videoId
+        if (this._lastVideoId && this._lastVideoId !== videoId && cleanedTitle && cleanedTitle === this._lastTitle) {
+          cleanedTitle = '';
+        }
+        this._lastVideoId = videoId;
+        if (cleanedTitle) {
+          this._lastTitle = cleanedTitle;
+        }
+
         const channelEl =
           document.querySelector('#owner #channel-name a') ||
           document.querySelector('ytd-channel-name a');
@@ -42,7 +54,7 @@
         return {
           platform: 'youtube',
           video_id: videoId,
-          video_title: (rawTitle || `YouTube Video ${videoId}`).trim().slice(0, 300),
+          video_title: (cleanedTitle || `YouTube Video (${videoId})`).slice(0, 300),
           video_url: window.location.href,
           channel_name: channelEl ? channelEl.textContent.trim().slice(0, 150) : null,
           duration_seconds: durationSeconds,

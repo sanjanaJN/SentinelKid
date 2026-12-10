@@ -81,6 +81,11 @@ async def run_video_analysis_for_activity(video_activity_id: str, db_session_fac
             )
             return None
 
+        # Replace lagged YouTube SPA DOM title with authoritative yt-dlp video title when available
+        if artifacts.video_title and artifacts.video_title != activity.video_title:
+            activity.video_title = artifacts.video_title[:300]
+            db.commit()
+
         # 2. Sample frames & run visual screening off the event loop (serialized to protect laptop RAM)
         async with _AI_STAGE_LOCK:
             frames = await asyncio.to_thread(sample_frames_opencv, artifacts.video_path, interval_seconds=sample_interval)
