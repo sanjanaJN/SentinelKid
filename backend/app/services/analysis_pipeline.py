@@ -8,18 +8,28 @@ from app.core.config import settings
 from app.core.constants import FRIENDLY_BLOCK_MESSAGE
 from app.core.database import SessionLocal
 from app.models import Child, Detection, ParentalSettings, SafetyAlert, ScreenTime, VideoActivity
-from app.services.audio_detector import audio_detector
 from app.services.notification_service import dispatch_alert_notification
 from app.services.risk_engine import RiskAssessment, evaluate_risk
-from app.services.video_processor import (
-    cleanup_clip_artifacts,
-    download_temporary_audio,
-    download_temporary_clip,
-    extract_audio_ffmpeg,
-    sample_frames_opencv,
-)
-from app.services.visual_detector import visual_detector
 from app.websocket.manager import manager
+
+try:
+    from app.services.audio_detector import audio_detector
+    from app.services.video_processor import (
+        cleanup_clip_artifacts,
+        download_temporary_audio,
+        download_temporary_clip,
+        extract_audio_ffmpeg,
+        sample_frames_opencv,
+    )
+    from app.services.visual_detector import visual_detector
+except ImportError:
+    audio_detector = None
+    visual_detector = None
+    cleanup_clip_artifacts = None
+    download_temporary_audio = None
+    download_temporary_clip = None
+    extract_audio_ffmpeg = None
+    sample_frames_opencv = None
 
 logger = logging.getLogger("sentinelkid.pipeline")
 # Serialize heavy CPU PyTorch/Whisper stages without ever blocking FastAPI's event loop
@@ -28,8 +38,8 @@ _AI_STAGE_LOCK = asyncio.Lock()
 
 async def run_video_analysis_for_activity(video_activity_id: str, db_session_factory=SessionLocal) -> Optional[RiskAssessment]:
     """Download temporary clip, run visual + audio AI, score risk, store results, notify parent, and trigger block."""
-    if not settings.AI_ENGINE_ENABLED:
-        logger.info("AI engine disabled; skipping analysis for video_activity_id=%s", video_activity_id)
+    if not settings.AI_ENGINE_ENABLED or visual_detector is None or download_temporary_clip is None:
+        logger.info("AI engine disabled or ML deps absent; skipping analysis for video_activity_id=%s", video_activity_id)
         return None
 
     db = db_session_factory()

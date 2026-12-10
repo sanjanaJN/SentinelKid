@@ -68,6 +68,8 @@ class Settings(BaseSettings):
     @property
     def resolved_database_url(self) -> str:
         url = self.DATABASE_URL
+        if url.startswith("postgres://"):
+            return url.replace("postgres://", "postgresql://", 1)
         if url.startswith("sqlite:///./"):
             rel_path = url.replace("sqlite:///./", "", 1)
             abs_path = (REPO_ROOT / rel_path).resolve()
