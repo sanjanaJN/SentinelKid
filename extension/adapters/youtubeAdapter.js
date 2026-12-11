@@ -35,9 +35,14 @@
           document.querySelector('yt-shorts-video-title-view-model h2') ||
           document.querySelector('meta[name="title"]');
 
-        const rawTitle = titleEl
-          ? titleEl.textContent || titleEl.getAttribute('content') || ''
-          : document.title.replace(/\s*-\s*YouTube$/, '');
+        const flexy = document.querySelector('ytd-watch-flexy');
+        const flexyVid = flexy ? flexy.getAttribute('video-id') : null;
+        const domMatches = !flexyVid || flexyVid === videoId;
+        const docTitle = document.title.replace(/\s*-\s*YouTube$/, '').trim();
+        const rawTitle =
+          domMatches && titleEl
+            ? titleEl.textContent || titleEl.getAttribute('content') || docTitle
+            : docTitle;
 
         let cleanedTitle = (rawTitle || '').trim();
         // Avoid attaching the previous video's lagged SPA DOM title to a newly navigated videoId

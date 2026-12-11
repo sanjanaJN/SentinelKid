@@ -2,6 +2,7 @@
 import gc
 import logging
 from pathlib import Path
+import re
 from typing import Dict, List, Optional, Tuple
 import wave
 
@@ -26,6 +27,69 @@ AUDIO_EXPLANATIONS = {
     "threatening_language": "Threatening or violent spoken intent detected in transcribed audio.",
     "age_inappropriate_speech": "Age-inappropriate spoken topics identified in transcribed audio.",
 }
+
+_ABUSIVE_RE = re.compile(
+    r"\b(?:fuck(?:ing|ed|er|ers|s)?|motherfuck(?:er|ers|ing)?|bitch(?:es|ing)?|"
+    r"asshole(?:s)?|bastard(?:s)?|cunt(?:s)?|whore(?:s)?|slut(?:s)?|bullshit|"
+    r"shit(?:ting|ty)?|dickhead(?:s)?|dumbass(?:es)?|son\s+of\s+a\s+bitch|"
+    r"madarchod|bhenchod|chutiya|gandu|harami)\b",
+    re.IGNORECASE,
+)
+_THREAT_RE = re.compile(
+    r"\b(?:i\s*(?:will|'ll|am\s+going\s+to|gonna)\s+(?:kill|murder|shoot|stab|beat)\s+you|"
+    r"kill\s+yourself)\b",
+    re.IGNORECASE,
+)
+_EXPLICIT_TITLE_RE = re.compile(
+    r"\b(?:18\+|nsfw|porn(?:ography)?|xxx|sex\s*scene|lingerie\s+(?:haul|try[\s-]*on)|"
+    r"sheer\s+transparent|micro\s+bikini|uncensored)\b",
+    re.IGNORECASE,
+)
+
+
+def detect_explicit_title_signals(video_title: Optional[str]) -> List[SignalEvidence]:
+    """Detect unambiguous explicit adult, profanity, or threat cues in authoritative video titles."""
+    title = (video_title or "").strip()
+    if not title:
+        return []
+    signals: List[SignalEvidence] = []
+    if _EXPLICIT_TITLE_RE.search(title):
+        signals.append(
+            SignalEvidence(
+                modality="audio",
+                category="age_inappropriate_speech",
+                confidence=0.82,
+                raw_score=80.0,
+                verified=True,
+                summary="Explicit 18+ or adult-oriented video metadata detected.",
+                details={"source": "title_explicit_check"},
+            )
+        )
+    if _ABUSIVE_RE.search(title):
+        signals.append(
+            SignalEvidence(
+                modality="audio",
+                category="abusive_language",
+                confidence=0.86,
+                raw_score=84.0,
+                verified=True,
+                summary="Explicit profanity or abusive wording detected in video title.",
+                details={"source": "title_profanity_check"},
+            )
+        )
+    if _THREAT_RE.search(title):
+        signals.append(
+            SignalEvidence(
+                modality="audio",
+                category="threatening_language",
+                confidence=0.88,
+                raw_score=86.0,
+                verified=True,
+                summary="Explicit threatening language detected in video title.",
+                details={"source": "title_threat_check"},
+            )
+        )
+    return signals
 
 
 class AudioDetector:
@@ -90,10 +154,14 @@ class AudioDetector:
             self._unload_whisper()
 
     def analyze_transcript(self, segments: List[Dict]) -> Tuple[List[SignalEvidence], Dict]:
-        """Classify spoken segments via compact NLI entailment across abusive, threatening, and adult speech."""
+        """Classify spoken segments via compact NLI entailment and explicit profanity/threat matching."""
         total_chars = sum(len(s.get("text", "")) for s in segments) if segments else 0
-        if not segments or total_chars < 10:
+        if not segments or total_chars < 3:
             return [], {"segments_count": len(segments or []), "transcript_chars": total_chars, "skipped": "insufficient_speech"}
+
+        full_text = " ".join(s.get("text", "") for s in segments).strip()
+        explicit_abusive_hits = len(_ABUSIVE_RE.findall(full_text))
+        explicit_threat_hits = len(_THREAT_RE.findall(full_text))
 
         chunks: List[str] = []
         for i in range(0, len(segments), 2):
@@ -122,15 +190,34 @@ class AudioDetector:
                             entail_prob = float(torch.sigmoid(logits[0]).item())
                     if entail_prob > peak_probs[cat]:
                         peak_probs[cat] = entail_prob
-                    if entail_prob >= 0.60:
+                    if entail_prob >= 0.52:
                         hit_counts[cat] += 1
         finally:
             self._unload_nlp()
 
         signals: List[SignalEvidence] = []
         for cat, prob in peak_probs.items():
-            if prob >= 0.58:
-                verified = hit_counts[cat] >= 1 and prob >= 0.68
+            lex_hits = explicit_abusive_hits if cat == "abusive_language" else (explicit_threat_hits if cat == "threatening_language" else 0)
+            if lex_hits > 0:
+                boosted_prob = max(prob, min(0.96, 0.84 + (0.04 * min(3, lex_hits))))
+                signals.append(
+                    SignalEvidence(
+                        modality="audio",
+                        category=cat,
+                        confidence=round(boosted_prob, 3),
+                        raw_score=round(min(100.0, boosted_prob * 95.0), 1),
+                        verified=True,
+                        summary=AUDIO_EXPLANATIONS[cat],
+                        details={
+                            "model": settings.TOXIC_TEXT_MODEL_ID,
+                            "entailment_prob": round(prob, 3),
+                            "explicit_lexical_hits": lex_hits,
+                            "confirming_chunks": max(1, hit_counts[cat]),
+                        },
+                    )
+                )
+            elif prob >= 0.50:
+                verified = hit_counts[cat] >= 1 and prob >= 0.62
                 signals.append(
                     SignalEvidence(
                         modality="audio",

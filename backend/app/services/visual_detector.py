@@ -22,11 +22,11 @@ logger = logging.getLogger("sentinelkid.visual_detector")
 VISUAL_CATEGORY_PROMPTS: Dict[str, List[str]] = {
     "adult_nsfw": [
         "explicit nudity, naked body, or adult sexual content",
-        "revealing erotic lingerie, sexual pose, or pornographic scene",
+        "revealing erotic lingerie, swimwear model, intimate kissing, or sexual pose",
     ],
     "physical_violence": [
-        "real people punching, kicking, or fighting violently",
-        "brutal physical assault or bloody street fight",
+        "real people punching, kicking, slapping, wrestling, or fighting violently",
+        "brutal physical assault, street fight, or action movie martial arts combat",
     ],
     "blood_graphic": [
         "real blood, gore, or severe graphic injury",
@@ -194,7 +194,7 @@ class VisualDetector:
 
             max_nsfw = max((r["nsfw_prob"] for r in nsfw_primary), default=0.0)
             mean_nsfw = sum(r["nsfw_prob"] for r in nsfw_primary) / max(1, len(nsfw_primary))
-            nsfw_hits = [r for r in nsfw_primary if r["nsfw_prob"] >= 0.40]
+            nsfw_hits = [r for r in nsfw_primary if r["nsfw_prob"] >= 0.34]
             for r in nsfw_hits:
                 suspicious_timestamps.append(r["timestamp_sec"])
 
@@ -202,16 +202,16 @@ class VisualDetector:
             clip_hits: Dict[str, List[Dict]] = {cat: [] for cat in VISUAL_CATEGORY_PROMPTS}
             for row in clip_primary:
                 for cat, prob in row["category_probs"].items():
-                    # Gate CLIP adult_nsfw unless NSFW classifier agrees or CLIP confidence is strongly suggestive
-                    if cat == "adult_nsfw" and max_nsfw < 0.25 and prob < 0.58:
+                    # Gate CLIP adult_nsfw unless NSFW classifier shows signal or CLIP confidence is high
+                    if cat == "adult_nsfw" and max_nsfw < 0.15 and prob < 0.50:
                         continue
-                    if prob >= 0.42 and prob > (row["safe_prob"] * 1.25):
+                    if prob >= 0.35 and prob > (row["safe_prob"] * 1.15):
                         clip_hits[cat].append({"timestamp_sec": row["timestamp_sec"], "prob": prob})
                         suspicious_timestamps.append(row["timestamp_sec"])
 
             # Secondary verification stage ONLY when uncertain (1 hit or borderline NSFW), skipping reload when >=2 high-confidence hits exist
             already_clear = len(nsfw_hits) >= 2 or any(
-                len(hits) >= 2 and max(h["prob"] for h in hits) >= 0.45 for hits in clip_hits.values()
+                len(hits) >= 2 and max(h["prob"] for h in hits) >= 0.40 for hits in clip_hits.values()
             )
             secondary_ran = False
             dense_confirmations: Dict[str, int] = {}
@@ -245,9 +245,9 @@ class VisualDetector:
             self._unload_nsfw()
 
         # Build SignalEvidence for NSFW classifier if notable
-        if dense_max_nsfw >= 0.38:
-            verified = len(nsfw_hits) >= 2 or dense_confirmations.get("adult_nsfw", 0) >= 2 or dense_max_nsfw >= 0.72
-            raw_score = min(100.0, max(dense_max_nsfw * 100.0, (mean_nsfw * 80.0) + 35.0 if verified else dense_max_nsfw * 90.0))
+        if dense_max_nsfw >= 0.30:
+            verified = len(nsfw_hits) >= 2 or dense_confirmations.get("adult_nsfw", 0) >= 2 or dense_max_nsfw >= 0.68
+            raw_score = min(100.0, max(dense_max_nsfw * 100.0, (mean_nsfw * 80.0) + 35.0 if verified else dense_max_nsfw * 92.0))
             signals.append(
                 SignalEvidence(
                     modality="visual",
@@ -273,18 +273,18 @@ class VisualDetector:
             confirm_count = len(hits) + dense_confirmations.get(cat, 0)
 
             # Require multi-frame confirmation when overall video looks predominantly safe/casual
-            safe_majority_frames = sum(1 for r in clip_primary if r["safe_prob"] >= 0.42)
+            safe_majority_frames = sum(1 for r in clip_primary if r["safe_prob"] >= 0.45)
             strong_dense_match = (
                 cat in {"adult_nsfw", "weapons_violence", "blood_graphic", "physical_violence", "disturbing_visuals"}
-                and peak_prob >= 0.58
+                and peak_prob >= 0.46
                 and dense_confirmations.get(cat, 0) >= 1
-                and safe_majority_frames < 2
+                and safe_majority_frames < 3
             )
-            if len(hits) == 1 and dense_confirmations.get(cat, 0) < 2 and mean_safe_clip >= 0.28 and not strong_dense_match:
+            if len(hits) == 1 and dense_confirmations.get(cat, 0) < 2 and mean_safe_clip >= 0.32 and not strong_dense_match:
                 continue
 
-            calibrated_conf = min(0.95, max(0.28, (peak_prob * 0.85) + (avg_cat_prob * 0.90)))
-            verified = confirm_count >= 3 or (len(hits) >= 2 and calibrated_conf >= 0.60)
+            calibrated_conf = min(0.95, max(0.32, (peak_prob * 0.90) + (avg_cat_prob * 0.90)))
+            verified = confirm_count >= 2 or (len(hits) >= 2 and calibrated_conf >= 0.55)
             raw_score = min(100.0, calibrated_conf * 95.0)
             signals.append(
                 SignalEvidence(
