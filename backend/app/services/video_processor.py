@@ -139,16 +139,26 @@ def download_temporary_clip(
                 "copy",
                 str(fast_out),
             ]
-            proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=12, check=False)
-            if proc.returncode == 0 and fast_out.exists() and fast_out.stat().st_size > 10_000:
-                video_path = fast_out
+            try:
+                proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=25, check=False)
+                if proc.returncode == 0 and fast_out.exists() and fast_out.stat().st_size > 10_000:
+                    video_path = fast_out
+            except Exception as fast_exc:
+                logger.info("Fast stream copy failed (%s); falling back to yt-dlp clip download", fast_exc)
 
-        # Fallback: direct download + local FFmpeg trim if stream URL copy failed
+        # Fallback: partial range download + local FFmpeg trim if stream URL copy timed out or failed
         if video_path is None:
-            fallback_opts = {**video_opts, "format": "bestvideo[height<=240][ext=mp4]/best[height<=360]/worst"}
+            fallback_opts = {
+                **video_opts,
+                "format": "bestvideo[height<=240][ext=mp4]/best[height<=360]/worst",
+                "download_ranges": yt_dlp.utils.download_range_func(None, [(0, clip_seconds + 2)]),
+            }
             with yt_dlp.YoutubeDL(fallback_opts) as ydl_dl:
                 info = ydl_dl.extract_info(video_url, download=True)
-                duration = float(info.get("duration") or 0.0) if info else 0.0
+                if not duration and info:
+                    duration = float(info.get("duration") or 0.0)
+                if not video_title and info:
+                    video_title = (info.get("title") or "").strip() or None
             v_candidates = list(work_dir.glob("raw_video.*"))
             raw_video = next((p for p in v_candidates if p.suffix.lower() in {".mp4", ".webm", ".mkv"}), None)
             if raw_video and raw_video.exists():
@@ -234,9 +244,12 @@ def download_temporary_audio(
             "1",
             str(audio_out),
         ]
-        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=14, check=False)
-        if proc.returncode == 0 and audio_out.exists() and audio_out.stat().st_size > 1000:
-            return audio_out
+        try:
+            proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=22, check=False)
+            if proc.returncode == 0 and audio_out.exists() and audio_out.stat().st_size > 1000:
+                return audio_out
+        except Exception as aud_fast_exc:
+            logger.info("Fast audio stream extract failed (%s); falling back to yt-dlp audio fetch", aud_fast_exc)
 
     audio_opts = {
         "format": "bestaudio[ext=m4a]/bestaudio/best[height<=360]",
@@ -245,6 +258,7 @@ def download_temporary_audio(
         "no_warnings": True,
         "noplaylist": True,
         "socket_timeout": 20,
+        "download_ranges": yt_dlp.utils.download_range_func(None, [(0, clip_seconds + 2)]),
         "ffmpeg_location": ffmpeg_exe,
         "js_runtimes": {"node": {}},
     }
